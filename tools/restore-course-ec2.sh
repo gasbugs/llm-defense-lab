@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'status=$?; printf "EC2 restore failed (exit=%s, line=%s): %s\n" "$status" "$LINENO" "$BASH_COMMAND" >&2' ERR
+
+resource_conflict() {
+  printf 'RESOURCE_CONFLICT: %s\n' "$1" >&2
+  return 3
+}
 
 # Notion "AWS EC2 자체 환경 구축 (강의용 시스템)" 절차를 재실행 가능한 형태로 묶는다.
 # 두 번째 노트의 Bedrock 모델 호출과 Module 08 Knowledge Base 준비 권한을 반영한다.
@@ -60,6 +66,19 @@ export AWS_PAGER=""
 export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 AWS=(aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION")
 
+probe_exists() {
+  local missing_code=$1 output
+  shift
+  if output="$("${AWS[@]}" "$@" 2>&1)"; then
+    return 0
+  fi
+  if grep -Fq "$missing_code" <<<"$output"; then
+    return 1
+  fi
+  printf '%s\n' "$output" >&2
+  exit 1
+}
+
 # 기존 세션이 유효하면 재사용하고, 만료됐을 때만 브라우저 로그인을 연다.
 if ! "${AWS[@]}" sts get-caller-identity >/dev/null 2>&1; then
   printf 'AWS profile %s needs sign-in. Complete the browser approval shown below.\n' "$AWS_PROFILE_NAME"
@@ -69,14 +88,50 @@ ACCOUNT_ID="$("${AWS[@]}" sts get-caller-identity --query Account --output text)
 CALLER_ARN="$("${AWS[@]}" sts get-caller-identity --query Arn --output text)"
 printf 'AWS account=%s region=%s caller=%s\n' "$ACCOUNT_ID" "$AWS_REGION" "$CALLER_ARN"
 
+# Name collisions are not ownership. Never mutate an unrelated role or profile.
+if probe_exists NoSuchEntity iam get-role --role-name "$LAB_ROLE"; then
+  role_project="$("${AWS[@]}" iam get-role --role-name "$LAB_ROLE" \
+    --query "Role.Tags[?Key=='Project'].Value | [0]" --output text)"
+  [ "$role_project" = "$PROJECT_TAG" ] || { echo "existing IAM role $LAB_ROLE is not tagged Project=$PROJECT_TAG" >&2; exit 1; }
+fi
+if probe_exists NoSuchEntity iam get-instance-profile --instance-profile-name "$LAB_ROLE"; then
+  profile_project="$("${AWS[@]}" iam get-instance-profile --instance-profile-name "$LAB_ROLE" \
+    --query "InstanceProfile.Tags[?Key=='Project'].Value | [0]" --output text)"
+  [ "$profile_project" = "$PROJECT_TAG" ] || { echo "existing instance profile $LAB_ROLE is not tagged Project=$PROJECT_TAG" >&2; exit 1; }
+  existing_profile_role="$("${AWS[@]}" iam get-instance-profile --instance-profile-name "$LAB_ROLE" \
+    --query 'InstanceProfile.Roles[0].RoleName' --output text)"
+  if [ "$existing_profile_role" != None ] && [ "$existing_profile_role" != "$LAB_ROLE" ]; then
+    resource_conflict "instance profile $LAB_ROLE is connected to role $existing_profile_role"
+  fi
+fi
+
+existing_instances="$("${AWS[@]}" ec2 describe-instances \
+  --filters "Name=tag:Name,Values=$LAB_NAME" "Name=tag:Project,Values=$PROJECT_TAG" \
+    "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+  --query 'Reservations[].Instances[].InstanceId' --output text)"
+if [ -n "$existing_instances" ] && [ "$existing_instances" != None ]; then
+  read -r -a existing_instance_ids <<<"$existing_instances"
+  if [ "${#existing_instance_ids[@]}" -gt 1 ]; then
+    resource_conflict "multiple course EC2 instances exist: $existing_instances"
+  fi
+  existing_instance_profile="$("${AWS[@]}" ec2 describe-instances \
+    --instance-ids "${existing_instance_ids[0]}" \
+    --query 'Reservations[0].Instances[0].IamInstanceProfile.Arn' --output text)"
+  expected_profile_arn="arn:aws:iam::${ACCOUNT_ID}:instance-profile/${LAB_ROLE}"
+  if [ "$existing_instance_profile" != None ] && [ "$existing_instance_profile" != "$expected_profile_arn" ]; then
+    resource_conflict "existing EC2 ${existing_instance_ids[0]} uses instance profile $existing_instance_profile"
+  fi
+fi
+
 trust_policy="$(mktemp)"
 model_policy="$(mktemp)"
 kb_policy="$(mktemp)"
 kb_preparation_policy="$(mktemp)"
 docker_bootstrap="$(mktemp)"
+ssh_error="$(mktemp)"
 cleanup() {
   rm -f -- "$trust_policy" "$model_policy" "$kb_policy" \
-    "$kb_preparation_policy" "$docker_bootstrap"
+    "$kb_preparation_policy" "$docker_bootstrap" "$ssh_error"
 }
 trap cleanup EXIT
 
@@ -116,8 +171,7 @@ if [ "$profile_role" = None ]; then
   "${AWS[@]}" iam add-role-to-instance-profile \
     --instance-profile-name "$LAB_ROLE" --role-name "$LAB_ROLE"
 elif [ "$profile_role" != "$LAB_ROLE" ]; then
-  echo "instance profile $LAB_ROLE is already connected to role $profile_role" >&2
-  exit 1
+  resource_conflict "instance profile $LAB_ROLE is connected to role $profile_role"
 fi
 
 # 두 번째 노트에서 가져온 모델 호출 권한만 EC2 역할에 부여한다.
@@ -279,7 +333,7 @@ printf 'Allowed client IPv4=%s/32\n' "$MY_IP"
 
 # 기존 서버는 로컬 키·보안 그룹 복구에 앞서 시작한다.
 INSTANCE_ID="$("${AWS[@]}" ec2 describe-instances \
-  --filters "Name=tag:Name,Values=$LAB_NAME" \
+  --filters "Name=tag:Name,Values=$LAB_NAME" "Name=tag:Project,Values=$PROJECT_TAG" \
     "Name=instance-state-name,Values=pending,running,stopping,stopped" \
   --query 'sort_by(Reservations[].Instances[], &LaunchTime)[-1].InstanceId' --output text)"
 if [ -n "$INSTANCE_ID" ] && [ "$INSTANCE_ID" != None ]; then
@@ -306,6 +360,11 @@ fi
 
 key_pair_id="$("${AWS[@]}" ec2 describe-key-pairs --key-names "$LAB_NAME" \
   --query 'KeyPairs[0].KeyPairId' --output text 2>/dev/null || true)"
+if [ -n "$key_pair_id" ] && [ "$key_pair_id" != None ]; then
+  key_project="$("${AWS[@]}" ec2 describe-key-pairs --key-names "$LAB_NAME" \
+    --query "KeyPairs[0].Tags[?Key=='Project'].Value | [0]" --output text)"
+  [ "$key_project" = "$PROJECT_TAG" ] || { echo "existing key pair $LAB_NAME is not tagged Project=$PROJECT_TAG" >&2; exit 1; }
+fi
 EC2_KEY_NAME=$LAB_NAME
 if [ -z "$key_pair_id" ] || [ "$key_pair_id" = None ]; then
   [ ! -e "$KEY_FILE" ] || {
@@ -341,25 +400,30 @@ if [ "$SG_ID" = None ]; then
     --vpc-id "$VPC_ID" \
     --tag-specifications "ResourceType=security-group,Tags=[{Key=Name,Value=$LAB_NAME},{Key=Project,Value=$PROJECT_TAG}]" \
     --query GroupId --output text)"
+else
+  sg_project="$("${AWS[@]}" ec2 describe-security-groups --group-ids "$SG_ID" \
+    --query "SecurityGroups[0].Tags[?Key=='Project'].Value | [0]" --output text)"
+  [ "$sg_project" = "$PROJECT_TAG" ] || { echo "existing security group $SG_ID is not tagged Project=$PROJECT_TAG" >&2; exit 1; }
 fi
 
 authorize_port() {
   local from_port=$1
   local to_port=$2
-  "${AWS[@]}" ec2 authorize-security-group-ingress --group-id "$SG_ID" \
+  local auth_output
+  auth_output="$("${AWS[@]}" ec2 authorize-security-group-ingress --group-id "$SG_ID" \
     --ip-permissions "IpProtocol=tcp,FromPort=$from_port,ToPort=$to_port,IpRanges=[{CidrIp=${MY_IP}/32}]" \
-    >/dev/null 2>&1 || {
+    2>&1)" || {
       existing="$("${AWS[@]}" ec2 describe-security-groups --group-ids "$SG_ID" \
         --query "length(SecurityGroups[0].IpPermissions[?IpProtocol=='tcp' && FromPort==\`${from_port}\` && ToPort==\`${to_port}\`].IpRanges[?CidrIp=='${MY_IP}/32'])" \
         --output text)"
-      [ "$existing" != 0 ] || return 1
+      [ "$existing" != 0 ] || { printf '%s\n' "$auth_output" >&2; return 1; }
     }
 }
 authorize_port 22 22
 authorize_port 9010 9020
 
 INSTANCE_ID="$("${AWS[@]}" ec2 describe-instances \
-  --filters "Name=tag:Name,Values=$LAB_NAME" \
+  --filters "Name=tag:Name,Values=$LAB_NAME" "Name=tag:Project,Values=$PROJECT_TAG" \
     "Name=instance-state-name,Values=pending,running,stopping,stopped" \
   --query 'sort_by(Reservations[].Instances[], &LaunchTime)[-1].InstanceId' --output text)"
 
@@ -401,9 +465,8 @@ if [ -z "$instance_profile_arn" ] || [ "$instance_profile_arn" = None ]; then
   "${AWS[@]}" ec2 associate-iam-instance-profile --instance-id "$INSTANCE_ID" \
     --iam-instance-profile "Name=$LAB_ROLE" >/dev/null
 elif [ "$instance_profile_arn" != "$expected_profile_arn" ]; then
-  echo "existing EC2 uses a different instance profile: $instance_profile_arn" >&2
   echo "preserving the current profile; no replacement was attempted" >&2
-  exit 1
+  resource_conflict "existing EC2 $INSTANCE_ID uses instance profile $instance_profile_arn"
 fi
 
 "${AWS[@]}" ec2 wait instance-running --instance-ids "$INSTANCE_ID"
@@ -451,13 +514,17 @@ ssh_target="ubuntu@$PUBLIC_IP"
 printf 'EC2 running: instance=%s public_ip=%s; waiting for SSH\n' "$INSTANCE_ID" "$PUBLIC_IP"
 ssh_ready=false
 for attempt in {1..30}; do
-  if ssh "${ssh_options[@]}" "$ssh_target" true >/dev/null 2>&1; then
+  if ssh "${ssh_options[@]}" "$ssh_target" true >/dev/null 2>"$ssh_error"; then
     ssh_ready=true
     break
   fi
   sleep 5
 done
-[ "$ssh_ready" = true ] || { echo "SSH unavailable after 150 seconds: $ssh_target" >&2; exit 1; }
+[ "$ssh_ready" = true ] || {
+  echo "SSH unavailable after 150 seconds: $ssh_target" >&2
+  cat "$ssh_error" >&2
+  exit 1
+}
 
 # Cloud-init가 apt 잠금을 놓은 뒤, SSH를 통해 설치한다.
 ssh "${ssh_options[@]}" "$ssh_target" 'timeout 900 sudo cloud-init status --wait >/dev/null'

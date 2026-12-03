@@ -12,10 +12,12 @@ LAB_ROLE=${LAB_ROLE:-owasp-llm-bedrock-ec2}
 KEY_FILE=${KEY_FILE:-"$HOME/$LAB_NAME.pem"}
 DELETE_LOCAL_KEY=false
 CONFIRMED=false
+PLAN_ONLY=false
+PRESERVE_KEY_PAIR=false
 
 usage() {
   cat <<'EOF'
-usage: delete-course-ec2.sh --yes [--profile PROFILE] [--delete-local-key]
+usage: delete-course-ec2.sh (--plan | --yes) [--profile PROFILE] [--preserve-key-pair] [--delete-local-key]
 
 Deletes the course EC2 instance, its delete-on-termination root volume, the
 dedicated security group, AWS key pair, instance profile, and the two inline
@@ -38,8 +40,16 @@ while [ "$#" -gt 0 ]; do
       DELETE_LOCAL_KEY=true
       shift
       ;;
+    --preserve-key-pair)
+      PRESERVE_KEY_PAIR=true
+      shift
+      ;;
     --yes)
       CONFIRMED=true
+      shift
+      ;;
+    --plan)
+      PLAN_ONLY=true
       shift
       ;;
     -h|--help)
@@ -53,8 +63,13 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ "$CONFIRMED" != true ]; then
-  echo "refusing destructive cleanup without --yes" >&2
+if [ "$PRESERVE_KEY_PAIR" = true ] && [ "$DELETE_LOCAL_KEY" = true ]; then
+  echo '--preserve-key-pair and --delete-local-key cannot be combined' >&2
+  exit 2
+fi
+
+if [ "$CONFIRMED" != true ] && [ "$PLAN_ONLY" != true ]; then
+  echo "refusing destructive cleanup without --yes or read-only --plan" >&2
   usage >&2
   exit 2
 fi
@@ -68,10 +83,54 @@ export AWS_PAGER=""
 export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 AWS=(aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION")
 
+probe_exists() {
+  local missing_code=$1 output
+  shift
+  if output="$("${AWS[@]}" "$@" 2>&1)"; then
+    return 0
+  fi
+  if grep -Fq "$missing_code" <<<"$output"; then
+    return 1
+  fi
+  printf '%s\n' "$output" >&2
+  exit 1
+}
+
 ACCOUNT_ID="$("${AWS[@]}" sts get-caller-identity --query Account --output text)"
 CALLER_ARN="$("${AWS[@]}" sts get-caller-identity --query Arn --output text)"
 printf 'Delete target: account=%s region=%s caller=%s lab=%s project=%s\n' \
   "$ACCOUNT_ID" "$AWS_REGION" "$CALLER_ARN" "$LAB_NAME" "$PROJECT_TAG"
+
+# A matching name alone is not ownership. Refuse cleanup before deleting anything
+# if a named key, role, or profile lacks the project tag used by this deployment.
+if probe_exists InvalidKeyPair.NotFound ec2 describe-key-pairs --key-names "$LAB_NAME"; then
+  key_project="$("${AWS[@]}" ec2 describe-key-pairs --key-names "$LAB_NAME" \
+    --query "KeyPairs[0].Tags[?Key=='Project'].Value | [0]" --output text)"
+  [ "$key_project" = "$PROJECT_TAG" ] || { echo "refusing cleanup: key pair $LAB_NAME lacks Project=$PROJECT_TAG tag" >&2; exit 1; }
+fi
+key_output="$("${AWS[@]}" ec2 describe-key-pairs \
+  --filters "Name=tag:Name,Values=$LAB_NAME" "Name=tag:Project,Values=$PROJECT_TAG" \
+  --query 'KeyPairs[].KeyName' --output text)"
+KEY_NAMES=()
+if [ -n "$key_output" ] && [ "$key_output" != None ]; then
+  read -r -a KEY_NAMES <<<"$key_output"
+fi
+if probe_exists NoSuchEntity iam get-role --role-name "$LAB_ROLE"; then
+  role_project="$("${AWS[@]}" iam get-role --role-name "$LAB_ROLE" \
+    --query "Role.Tags[?Key=='Project'].Value | [0]" --output text)"
+  [ "$role_project" = "$PROJECT_TAG" ] || { echo "refusing cleanup: IAM role $LAB_ROLE lacks Project=$PROJECT_TAG tag" >&2; exit 1; }
+  role_exists=true
+else
+  role_exists=false
+fi
+if probe_exists NoSuchEntity iam get-instance-profile --instance-profile-name "$LAB_ROLE"; then
+  profile_project="$("${AWS[@]}" iam get-instance-profile --instance-profile-name "$LAB_ROLE" \
+    --query "InstanceProfile.Tags[?Key=='Project'].Value | [0]" --output text)"
+  [ "$profile_project" = "$PROJECT_TAG" ] || { echo "refusing cleanup: instance profile $LAB_ROLE lacks Project=$PROJECT_TAG tag" >&2; exit 1; }
+  profile_exists=true
+else
+  profile_exists=false
+fi
 
 instance_output="$("${AWS[@]}" ec2 describe-instances \
   --filters "Name=tag:Name,Values=$LAB_NAME" "Name=tag:Project,Values=$PROJECT_TAG" \
@@ -81,6 +140,28 @@ instance_output="$("${AWS[@]}" ec2 describe-instances \
 INSTANCE_IDS=()
 if [ -n "$instance_output" ] && [ "$instance_output" != None ]; then
   read -r -a INSTANCE_IDS <<<"$instance_output"
+fi
+
+VPC_ID="$("${AWS[@]}" ec2 describe-vpcs \
+  --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)"
+SG_ID=None
+if [ -n "$VPC_ID" ] && [ "$VPC_ID" != None ]; then
+  SG_ID="$("${AWS[@]}" ec2 describe-security-groups \
+    --filters "Name=vpc-id,Values=$VPC_ID" "Name=group-name,Values=$LAB_NAME" \
+      "Name=tag:Project,Values=$PROJECT_TAG" \
+    --query 'SecurityGroups[0].GroupId' --output text)"
+fi
+
+printf 'Cleanup plan: EC2=%s SG=%s key=%s role=%s profile=%s local_key=%s (%s)\n' \
+  "${INSTANCE_IDS[*]:-none}" "$SG_ID" "${KEY_NAMES[*]:-none}" "$role_exists" "$profile_exists" \
+  "$([ "$DELETE_LOCAL_KEY" = true ] && echo delete || echo preserve)" "$KEY_FILE"
+if [ "$PRESERVE_KEY_PAIR" = true ]; then
+  echo 'AWS key pairs and local PEM files are preserved for redeployment.'
+fi
+echo 'EC2 root volumes with DeleteOnTermination are deleted; Knowledge Base and S3 resources are preserved.'
+[ "$PLAN_ONLY" = false ] || exit 0
+
+if [ "${#INSTANCE_IDS[@]}" -gt 0 ]; then
   printf 'Terminating EC2 instance(s): %s\n' "${INSTANCE_IDS[*]}"
   "${AWS[@]}" ec2 terminate-instances --instance-ids "${INSTANCE_IDS[@]}" >/dev/null
   "${AWS[@]}" ec2 wait instance-terminated --instance-ids "${INSTANCE_IDS[@]}"
@@ -88,13 +169,7 @@ else
   echo "No matching EC2 instance found."
 fi
 
-VPC_ID="$("${AWS[@]}" ec2 describe-vpcs \
-  --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)"
 if [ -n "$VPC_ID" ] && [ "$VPC_ID" != None ]; then
-  SG_ID="$("${AWS[@]}" ec2 describe-security-groups \
-    --filters "Name=vpc-id,Values=$VPC_ID" "Name=group-name,Values=$LAB_NAME" \
-      "Name=tag:Project,Values=$PROJECT_TAG" \
-    --query 'SecurityGroups[0].GroupId' --output text)"
   if [ -n "$SG_ID" ] && [ "$SG_ID" != None ]; then
     deleted=false
     for _ in $(seq 1 12); do
@@ -114,14 +189,18 @@ if [ -n "$VPC_ID" ] && [ "$VPC_ID" != None ]; then
   fi
 fi
 
-if "${AWS[@]}" ec2 describe-key-pairs --key-names "$LAB_NAME" >/dev/null 2>&1; then
-  "${AWS[@]}" ec2 delete-key-pair --key-name "$LAB_NAME"
-  printf 'Deleted AWS key pair: %s\n' "$LAB_NAME"
+if [ "$PRESERVE_KEY_PAIR" = true ]; then
+  echo 'Preserved AWS key pairs for redeployment.'
+elif [ "${#KEY_NAMES[@]}" -gt 0 ]; then
+  for key_name in "${KEY_NAMES[@]}"; do
+    "${AWS[@]}" ec2 delete-key-pair --key-name "$key_name"
+    printf 'Deleted AWS key pair: %s\n' "$key_name"
+  done
 else
-  echo "No matching AWS key pair found."
+  echo "No project-owned AWS key pair found."
 fi
 
-if "${AWS[@]}" iam get-role --role-name "$LAB_ROLE" >/dev/null 2>&1; then
+if [ "$role_exists" = true ]; then
   for policy_name in OwaspLabModel OwaspLabKnowledgeRead OwaspLabKnowledgePreparation; do
     if "${AWS[@]}" iam get-role-policy --role-name "$LAB_ROLE" \
       --policy-name "$policy_name" >/dev/null 2>&1; then
@@ -132,8 +211,7 @@ if "${AWS[@]}" iam get-role --role-name "$LAB_ROLE" >/dev/null 2>&1; then
   done
 fi
 
-if "${AWS[@]}" iam get-instance-profile \
-  --instance-profile-name "$LAB_ROLE" >/dev/null 2>&1; then
+if [ "$profile_exists" = true ]; then
   profile_roles="$("${AWS[@]}" iam get-instance-profile \
     --instance-profile-name "$LAB_ROLE" \
     --query 'InstanceProfile.Roles[].RoleName' --output text)"
@@ -145,7 +223,7 @@ if "${AWS[@]}" iam get-instance-profile \
   printf 'Deleted instance profile: %s\n' "$LAB_ROLE"
 fi
 
-if "${AWS[@]}" iam get-role --role-name "$LAB_ROLE" >/dev/null 2>&1; then
+if [ "$role_exists" = true ]; then
   inline_count="$("${AWS[@]}" iam list-role-policies --role-name "$LAB_ROLE" \
     --query 'length(PolicyNames)' --output text)"
   attached_count="$("${AWS[@]}" iam list-attached-role-policies --role-name "$LAB_ROLE" \

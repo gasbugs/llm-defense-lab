@@ -26,3 +26,4 @@ jobs:
       - run: terraform test
       - run: python3 tools/test_browser_port_contract.py
       - run: python3 tools/test_control_center_bootstrap.py
+      - run: python3 tools/test_restore_course_ec2.py
