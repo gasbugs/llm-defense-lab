@@ -84,6 +84,7 @@ if ! "${AWS[@]}" sts get-caller-identity >/dev/null 2>&1; then
   printf 'AWS profile %s needs sign-in. Complete the browser login shown below.\n' "$AWS_PROFILE_NAME"
   aws login --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION"
 fi
+"$(dirname "$0")/link-course-aws-default.sh" "$AWS_PROFILE_NAME" "$AWS_REGION"
 ACCOUNT_ID="$("${AWS[@]}" sts get-caller-identity --query Account --output text)"
 CALLER_ARN="$("${AWS[@]}" sts get-caller-identity --query Arn --output text)"
 printf 'AWS account=%s region=%s caller=%s\n' "$ACCOUNT_ID" "$AWS_REGION" "$CALLER_ARN"

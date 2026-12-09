@@ -149,6 +149,9 @@ echo deleted > "$TEST_ROOT/deleted"
             delete = root / "delete-course-ec2.sh"
             delete.write_text(DELETE)
             delete.chmod(0o755)
+            helper = root / "link-course-aws-default.sh"
+            helper.write_text((ROOT / "tools/link-course-aws-default.sh").read_text())
+            helper.chmod(0o755)
             aws = root / "aws"
             aws.write_text('''#!/bin/sh
 echo "$*" >> "$TEST_ROOT/aws-calls"
@@ -157,6 +160,7 @@ case " $* " in
   *' sts get-caller-identity '*)
     [ -f "$TEST_ROOT/logged-in" ] || exit 1
     case " $* " in *' --query Account '*) echo 123456789012 ;; *) echo 'arn:aws:iam::123456789012:user/test' ;; esac ;;
+  *' configure set '*) exit 0 ;;
   *' ec2 describe-key-pairs --key-names '*) echo InvalidKeyPair.NotFound >&2; exit 1 ;;
   *' iam get-role '*) echo NoSuchEntity >&2; exit 1 ;;
   *' iam get-instance-profile '*) echo NoSuchEntity >&2; exit 1 ;;
@@ -171,7 +175,9 @@ esac
             key.write_text("stale local key")
             env = {**os.environ, "TEST_ROOT": directory,
                    "PATH": f"{directory}:{os.environ['PATH']}",
-                   "KEY_FILE": str(key)}
+                   "KEY_FILE": str(key),
+                   "AWS_CONFIG_FILE": str(root / 'config'),
+                   "AWS_SHARED_CREDENTIALS_FILE": str(root / 'credentials')}
             result = subprocess.run(
                 [str(delete), "--profile", "test-profile", "--delete-local-key", "--check"],
                 text=True, capture_output=True, env=env, check=False,

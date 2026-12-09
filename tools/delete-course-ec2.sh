@@ -97,6 +97,9 @@ if ! "${AWS[@]}" sts get-caller-identity >/dev/null 2>&1; then
   printf 'AWS profile %s needs sign-in. Complete the browser login shown below.\n' "$AWS_PROFILE_NAME"
   aws login --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION"
 fi
+if [ "$CONFIRMED" = true ]; then
+  "$(dirname "$0")/link-course-aws-default.sh" "$AWS_PROFILE_NAME" "$AWS_REGION"
+fi
 
 probe_exists() {
   local missing_code=$1 output
