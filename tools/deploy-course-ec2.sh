@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Keep restore errors visible. Only a proven owned-resource conflict may offer cleanup.
+# Show the exact owned-resource plan before replacing an existing course deployment.
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 RESTORE="$SCRIPT_DIR/restore-course-ec2.sh"
 DELETE="$SCRIPT_DIR/delete-course-ec2.sh"
@@ -29,6 +29,32 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+offer_cleanup() {
+  echo 'Course resources remain. Review the exact cleanup plan:' >&2
+  "$DELETE" --profile "$PROFILE" --delete-local-key --plan
+  printf 'Delete the listed course EC2 resources and redeploy? Type DELETE to continue: ' >&2
+  answer=""
+  read -r answer || exit 3
+  if [ "$answer" != DELETE ]; then
+    echo 'Cleanup declined. Existing resources were preserved.' >&2
+    exit 3
+  fi
+  "$DELETE" --profile "$PROFILE" --delete-local-key --yes
+  echo 'Course cleanup completed. Starting one fresh deployment.'
+  "$RESTORE" "${ARGS[@]}"
+}
+
+# The check is read-only and includes the local PEM. Errors other than a
+# positive presence result stop deployment before any resource is changed.
+if "$DELETE" --profile "$PROFILE" --delete-local-key --check; then
+  :
+else
+  status=$?
+  [ "$status" -eq 3 ] || exit "$status"
+  offer_cleanup
+  exit $?
+fi
+
 if "$RESTORE" "${ARGS[@]}"; then
   exit 0
 else
@@ -36,17 +62,4 @@ else
 fi
 printf 'EC2 deployment failed (exit=%s). See the error above.\n' "$status" >&2
 [ "$status" -eq 3 ] || exit "$status"
-
-echo 'A course resource conflicts with this deployment. Review the exact cleanup plan:' >&2
-"$DELETE" --profile "$PROFILE" --preserve-key-pair --plan
-printf 'Delete the listed course EC2 resources and redeploy? Type DELETE to continue: ' >&2
-answer=""
-read -r answer || exit 3
-if [ "$answer" != DELETE ]; then
-  echo 'Cleanup declined. Existing resources were preserved.' >&2
-  exit 3
-fi
-
-"$DELETE" --profile "$PROFILE" --preserve-key-pair --yes
-echo 'Course cleanup completed. Starting one fresh deployment.'
-"$RESTORE" "${ARGS[@]}"
+offer_cleanup

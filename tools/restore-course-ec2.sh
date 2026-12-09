@@ -367,10 +367,8 @@ if [ -n "$key_pair_id" ] && [ "$key_pair_id" != None ]; then
 fi
 EC2_KEY_NAME=$LAB_NAME
 if [ -z "$key_pair_id" ] || [ "$key_pair_id" = None ]; then
-  [ ! -e "$KEY_FILE" ] || {
-    echo "local key exists but AWS key pair does not: $KEY_FILE" >&2
-    exit 1
-  }
+  [ ! -e "$KEY_FILE" ] && [ ! -L "$KEY_FILE" ] ||
+    resource_conflict "local key exists but AWS key pair does not: $KEY_FILE"
   umask 077
   "${AWS[@]}" ec2 create-key-pair --key-name "$LAB_NAME" \
     --key-type rsa --key-format pem \

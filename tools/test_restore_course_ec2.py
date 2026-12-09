@@ -56,7 +56,7 @@ class CourseEc2RecoveryTests(unittest.TestCase):
     def test_cleanup_knows_the_new_inline_policy(self):
         self.assertIn("OwaspLabKnowledgePreparation", DELETE)
 
-    def test_conflict_flow_requires_explicit_delete(self):
+    def test_existing_resources_require_explicit_delete_before_restore(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             deploy = root / "deploy-course-ec2.sh"
@@ -64,34 +64,28 @@ class CourseEc2RecoveryTests(unittest.TestCase):
             deploy.chmod(0o755)
             restore = root / "restore-course-ec2.sh"
             restore.write_text('''#!/bin/sh
-count_file="$TEST_ROOT/count"
-count=0
-[ ! -f "$count_file" ] || count=$(cat "$count_file")
-count=$((count + 1))
-echo "$count" > "$count_file"
-echo "restore error visible" >&2
-[ "$count" -gt 1 ] || exit "$RESTORE_STATUS"
+echo called >> "$TEST_ROOT/restore-calls"
 exit 0
 ''')
             restore.chmod(0o755)
             delete = root / "delete-course-ec2.sh"
             delete.write_text('''#!/bin/sh
 echo "$*" >> "$TEST_ROOT/delete-calls"
+case " $* " in *' --check '*) exit 3 ;; esac
 ''')
             delete.chmod(0o755)
-            env = {**os.environ, "TEST_ROOT": directory, "RESTORE_STATUS": "3"}
+            env = {**os.environ, "TEST_ROOT": directory}
 
             declined = subprocess.run(
                 [str(deploy), "--profile", "test-profile"], input="no\n",
                 text=True, capture_output=True, env=env, check=False,
             )
             self.assertEqual(declined.returncode, 3)
-            self.assertIn("restore error visible", declined.stderr)
+            self.assertFalse((root / "restore-calls").exists())
             self.assertIn("--plan", (root / "delete-calls").read_text())
-            self.assertIn("--preserve-key-pair", (root / "delete-calls").read_text())
+            self.assertIn("--delete-local-key", (root / "delete-calls").read_text())
             self.assertNotIn("--yes", (root / "delete-calls").read_text())
 
-            (root / "count").unlink()
             (root / "delete-calls").unlink()
             accepted = subprocess.run(
                 [str(deploy), "--profile", "test-profile"], input="DELETE\n",
@@ -100,7 +94,31 @@ echo "$*" >> "$TEST_ROOT/delete-calls"
             self.assertEqual(accepted.returncode, 0)
             self.assertIn("--plan", (root / "delete-calls").read_text())
             self.assertIn("--yes", (root / "delete-calls").read_text())
-            self.assertEqual((root / "count").read_text().strip(), "2")
+            self.assertEqual((root / "restore-calls").read_text().splitlines(), ["called"])
+
+    def test_no_existing_resources_deploys_without_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, content in {
+                "deploy-course-ec2.sh": DEPLOY,
+                "restore-course-ec2.sh": "#!/bin/sh\necho restored > \"$TEST_ROOT/restored\"\n",
+                "delete-course-ec2.sh": '''#!/bin/sh
+echo "$*" >> "$TEST_ROOT/delete-calls"
+exit 0
+''',
+            }.items():
+                path = root / name
+                path.write_text(content)
+                path.chmod(0o755)
+            result = subprocess.run(
+                [str(root / "deploy-course-ec2.sh")], text=True,
+                capture_output=True, env={**os.environ, "TEST_ROOT": directory},
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0)
+            self.assertTrue((root / "restored").exists())
+            self.assertEqual((root / "delete-calls").read_text().splitlines(),
+                             ["--profile owasp-llm-cpu-lab --delete-local-key --check"])
 
     def test_non_conflict_error_never_offers_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -112,7 +130,10 @@ echo "$*" >> "$TEST_ROOT/delete-calls"
             restore.write_text('#!/bin/sh\necho "AWS denied" >&2\nexit 1\n')
             restore.chmod(0o755)
             delete = root / "delete-course-ec2.sh"
-            delete.write_text('#!/bin/sh\necho deleted > "$TEST_ROOT/deleted"\n')
+            delete.write_text('''#!/bin/sh
+case " $* " in *' --check '*) exit 0 ;; esac
+echo deleted > "$TEST_ROOT/deleted"
+''')
             delete.chmod(0o755)
             result = subprocess.run(
                 [str(deploy)], input="DELETE\n", text=True, capture_output=True,
@@ -121,6 +142,50 @@ echo "$*" >> "$TEST_ROOT/delete-calls"
             self.assertEqual(result.returncode, 1)
             self.assertIn("AWS denied", result.stderr)
             self.assertFalse((root / "deleted").exists())
+
+    def test_delete_script_logs_in_and_detects_stale_local_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            delete = root / "delete-course-ec2.sh"
+            delete.write_text(DELETE)
+            delete.chmod(0o755)
+            aws = root / "aws"
+            aws.write_text('''#!/bin/sh
+echo "$*" >> "$TEST_ROOT/aws-calls"
+if [ "$1" = login ]; then touch "$TEST_ROOT/logged-in"; exit 0; fi
+case " $* " in
+  *' sts get-caller-identity '*)
+    [ -f "$TEST_ROOT/logged-in" ] || exit 1
+    case " $* " in *' --query Account '*) echo 123456789012 ;; *) echo 'arn:aws:iam::123456789012:user/test' ;; esac ;;
+  *' ec2 describe-key-pairs --key-names '*) echo InvalidKeyPair.NotFound >&2; exit 1 ;;
+  *' iam get-role '*) echo NoSuchEntity >&2; exit 1 ;;
+  *' iam get-instance-profile '*) echo NoSuchEntity >&2; exit 1 ;;
+  *' ec2 describe-key-pairs '*) echo None ;;
+  *' ec2 describe-instances '*) echo None ;;
+  *' ec2 describe-vpcs '*) echo None ;;
+  *) echo "unexpected AWS call: $*" >&2; exit 1 ;;
+esac
+''')
+            aws.chmod(0o755)
+            key = root / "course.pem"
+            key.write_text("stale local key")
+            env = {**os.environ, "TEST_ROOT": directory,
+                   "PATH": f"{directory}:{os.environ['PATH']}",
+                   "KEY_FILE": str(key)}
+            result = subprocess.run(
+                [str(delete), "--profile", "test-profile", "--delete-local-key", "--check"],
+                text=True, capture_output=True, env=env, check=False,
+            )
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertTrue(key.exists())
+            self.assertIn("login --profile test-profile --region us-east-1 --remote",
+                          (root / "aws-calls").read_text())
+            cleaned = subprocess.run(
+                [str(delete), "--profile", "test-profile", "--delete-local-key", "--yes"],
+                text=True, capture_output=True, env=env, check=False,
+            )
+            self.assertEqual(cleaned.returncode, 0, cleaned.stderr)
+            self.assertFalse(key.exists())
 
 
 if __name__ == "__main__":

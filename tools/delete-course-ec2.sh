@@ -13,11 +13,12 @@ KEY_FILE=${KEY_FILE:-"$HOME/$LAB_NAME.pem"}
 DELETE_LOCAL_KEY=false
 CONFIRMED=false
 PLAN_ONLY=false
+CHECK_ONLY=false
 PRESERVE_KEY_PAIR=false
 
 usage() {
   cat <<'EOF'
-usage: delete-course-ec2.sh (--plan | --yes) [--profile PROFILE] [--preserve-key-pair] [--delete-local-key]
+usage: delete-course-ec2.sh (--check | --plan | --yes) [--profile PROFILE] [--preserve-key-pair] [--delete-local-key]
 
 Deletes the course EC2 instance, its delete-on-termination root volume, the
 dedicated security group, AWS key pair, instance profile, and the two inline
@@ -52,6 +53,10 @@ while [ "$#" -gt 0 ]; do
       PLAN_ONLY=true
       shift
       ;;
+    --check)
+      CHECK_ONLY=true
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -68,9 +73,13 @@ if [ "$PRESERVE_KEY_PAIR" = true ] && [ "$DELETE_LOCAL_KEY" = true ]; then
   exit 2
 fi
 
-if [ "$CONFIRMED" != true ] && [ "$PLAN_ONLY" != true ]; then
-  echo "refusing destructive cleanup without --yes or read-only --plan" >&2
+if [ "$CONFIRMED" != true ] && [ "$PLAN_ONLY" != true ] && [ "$CHECK_ONLY" != true ]; then
+  echo "refusing destructive cleanup without --yes, --plan, or --check" >&2
   usage >&2
+  exit 2
+fi
+if [ "$CHECK_ONLY" = true ] && { [ "$CONFIRMED" = true ] || [ "$PLAN_ONLY" = true ]; }; then
+  echo '--check cannot be combined with --yes or --plan' >&2
   exit 2
 fi
 
@@ -82,6 +91,12 @@ command -v aws >/dev/null 2>&1 || {
 export AWS_PAGER=""
 export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 AWS=(aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION")
+
+# Reuse a valid login; only open browser authentication when it has expired.
+if ! "${AWS[@]}" sts get-caller-identity >/dev/null 2>&1; then
+  printf 'AWS profile %s needs sign-in. Complete the browser approval shown below.\n' "$AWS_PROFILE_NAME"
+  aws login --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION" --remote
+fi
 
 probe_exists() {
   local missing_code=$1 output
@@ -158,7 +173,15 @@ printf 'Cleanup plan: EC2=%s SG=%s key=%s role=%s profile=%s local_key=%s (%s)\n
 if [ "$PRESERVE_KEY_PAIR" = true ]; then
   echo 'AWS key pairs and local PEM files are preserved for redeployment.'
 fi
-echo 'EC2 root volumes with DeleteOnTermination are deleted; Knowledge Base and S3 resources are preserved.'
+echo 'Cleanup scope: EC2 root volumes use DeleteOnTermination; Knowledge Base and S3 resources are preserved.'
+if [ "$CHECK_ONLY" = true ]; then
+  if [ "${#INSTANCE_IDS[@]}" -gt 0 ] || [ "$SG_ID" != None ] ||
+     [ "${#KEY_NAMES[@]}" -gt 0 ] || [ "$role_exists" = true ] ||
+     [ "$profile_exists" = true ] || [ -e "$KEY_FILE" ] || [ -L "$KEY_FILE" ]; then
+    exit 3
+  fi
+  exit 0
+fi
 [ "$PLAN_ONLY" = false ] || exit 0
 
 if [ "${#INSTANCE_IDS[@]}" -gt 0 ]; then
@@ -241,7 +264,7 @@ if [ "$DELETE_LOCAL_KEY" = true ]; then
   case "$KEY_FILE" in
     ''|/|"$HOME") echo "unsafe KEY_FILE path: $KEY_FILE" >&2; exit 1 ;;
   esac
-  if [ -f "$KEY_FILE" ]; then
+  if [ -f "$KEY_FILE" ] || [ -L "$KEY_FILE" ]; then
     rm -f -- "$KEY_FILE"
     printf 'Deleted local private key: %s\n' "$KEY_FILE"
   fi
