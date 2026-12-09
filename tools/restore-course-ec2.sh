@@ -81,8 +81,8 @@ probe_exists() {
 
 # 기존 세션이 유효하면 재사용하고, 만료됐을 때만 브라우저 로그인을 연다.
 if ! "${AWS[@]}" sts get-caller-identity >/dev/null 2>&1; then
-  printf 'AWS profile %s needs sign-in. Complete the browser approval shown below.\n' "$AWS_PROFILE_NAME"
-  aws login --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION" --remote
+  printf 'AWS profile %s needs sign-in. Complete the browser login shown below.\n' "$AWS_PROFILE_NAME"
+  aws login --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION"
 fi
 ACCOUNT_ID="$("${AWS[@]}" sts get-caller-identity --query Account --output text)"
 CALLER_ARN="$("${AWS[@]}" sts get-caller-identity --query Arn --output text)"

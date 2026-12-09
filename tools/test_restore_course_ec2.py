@@ -178,8 +178,9 @@ esac
             )
             self.assertEqual(result.returncode, 3, result.stderr)
             self.assertTrue(key.exists())
-            self.assertIn("login --profile test-profile --region us-east-1 --remote",
+            self.assertIn("login --profile test-profile --region us-east-1\n",
                           (root / "aws-calls").read_text())
+            self.assertNotIn("--remote", (root / "aws-calls").read_text())
             cleaned = subprocess.run(
                 [str(delete), "--profile", "test-profile", "--delete-local-key", "--yes"],
                 text=True, capture_output=True, env=env, check=False,

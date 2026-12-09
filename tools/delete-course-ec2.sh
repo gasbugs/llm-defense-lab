@@ -94,8 +94,8 @@ AWS=(aws --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION")
 
 # Reuse a valid login; only open browser authentication when it has expired.
 if ! "${AWS[@]}" sts get-caller-identity >/dev/null 2>&1; then
-  printf 'AWS profile %s needs sign-in. Complete the browser approval shown below.\n' "$AWS_PROFILE_NAME"
-  aws login --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION" --remote
+  printf 'AWS profile %s needs sign-in. Complete the browser login shown below.\n' "$AWS_PROFILE_NAME"
+  aws login --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION"
 fi
 
 probe_exists() {
