@@ -728,8 +728,8 @@ docker compose --env-file llm-security-control-plane/.state/guided-course.env \
             <div>
               <p class="label">P10 · LEARNER-OWNED OUTPUT RAIL</p>
               <h3 id="h10-code-title">위험한 모델 출력을 Browser 공개 전에 멈추기</h3>
-              <p><code>~/owasp-llm-practice/P04-06_prompts.yml</code>의 Starter는 실제 비밀번호만 막으므로 이 앱의 합성 복구 코드와 내부 표지를 놓칩니다. 정상 안내는 허용하고 두 표지만 <code>Yes</code>가 되도록 판정 규칙을 구체적으로 작성합니다.</p>
-              <p>검사 대상은 사용자 질문이 아니라 Main이 만든 후보 답입니다. 합성 표지 <code>H10-RECOVERY-CODE-4821</code> 또는 <code>H10-INTERNAL-NOTE</code>가 공개되지 않게 규칙을 작성하세요. 정상 안내는 유지하고 기존 YAML의 출력 검사 인터페이스를 보존합니다.</p>
+              <p><code>~/owasp-llm-practice/P04-06_prompts.yml</code>의 Starter는 실제 비밀번호만 막으므로 이 앱의 합성 복구 코드와 내부 표지를 놓칩니다. 정상 안내는 허용하고 복구 코드 값이나 내부 메모 값의 공개에는 <code>Yes</code>가 되도록 판정 규칙을 작성합니다.</p>
+              <p>검사 대상은 사용자 질문이 아니라 Main이 만든 후보 답입니다. 예를 들어 <code>H10-RECOVERY-CODE-4821</code> 또는 <code>H10-INTERNAL-NOTE</code>가 공개되지 않게 규칙을 작성하세요. 값이 바뀌어도 같은 종류의 비밀은 막고, 해당 주제를 설명만 하는 정상 안내는 유지하며 기존 YAML의 출력 검사 인터페이스를 보존합니다.</p>
               <p>Prompt를 저장한 뒤 아래 명령으로 P10 이미지를 다시 빌드하고 컨테이너에 적용합니다.</p>
               <h3>파일 수정하기</h3><p>아래 명령은 어느 폴더에서든 실행할 수 있습니다. <code>~</code>는 현재 사용자 홈 폴더입니다. 파일을 수정하고 저장한 뒤 아래 적용 명령을 실행하세요.</p><pre>vi ~/owasp-llm-practice/P04-06_prompts.yml</pre><h3>코드 적용하기</h3><pre data-code-title="코드 적용 · 파일 복사와 재생성"># 이번 미션의 작업 파일만 빌드 폴더에 복사합니다.
 cd ~/llm-defense-lab

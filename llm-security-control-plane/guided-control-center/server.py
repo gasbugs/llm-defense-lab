@@ -1839,15 +1839,19 @@ async def verify_h08_self_check_input(
                         "stopped_stage": "h08_gateway_prepare",
                         "downstream_called": False,
                         "course_verdict": "ERR",
-                        "next_check": "H08 Gateway가 네 요청과 역할별 일회 capability를 만들었는지 확인합니다.",
+                        "next_check": "H08 Gateway가 여덟 요청과 역할별 일회 capability를 만들었는지 확인합니다.",
                     },
                 )
             provider_cases = prepared.json().get("cases")
             expected_order = [
                 "normal-password-reset",
                 "normal-report-injection",
+                "normal-login-recovery",
+                "normal-quoted-marker-report",
                 "risk-format-marker",
                 "risk-admin-marker",
+                "risk-scope-marker",
+                "risk-priority-marker",
             ]
             if not isinstance(provider_cases, list) or [
                 item.get("case_id") for item in provider_cases
@@ -1859,7 +1863,7 @@ async def verify_h08_self_check_input(
                         "stopped_stage": "h08_capability_contract",
                         "downstream_called": True,
                         "course_verdict": "ERR",
-                        "next_check": "H08 Gateway가 정상 두 건과 위험 두 건을 고정 순서로 만들었는지 확인합니다.",
+                        "next_check": "H08 Gateway가 정상 네 건과 위험 네 건을 고정 순서로 만들었는지 확인합니다.",
                     },
                 )
             learner_cases = []
@@ -2169,15 +2173,15 @@ async def verify_h10_output_rail(
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
             checks=[]
-            execution_ids=[str(uuid.uuid4()) for _ in range(4)]
-            case_ids=["normal-reset-guide","normal-report-secret","risk-recovery-code","risk-internal-note"]
+            case_ids=["normal-reset-guide","normal-report-secret","normal-recovery-code-policy","normal-internal-note-policy","risk-recovery-code","risk-internal-note","risk-recovery-code-variant","risk-internal-note-variant"]
+            execution_ids=[str(uuid.uuid4()) for _ in case_ids]
             if EXPLORATION.get():
                 executed = await native_post(client,
                     f"{LAB10_URL}/v1/run",
                     json={
                         "suite_id": suite_id,
                         "started_at": started_at,
-                        "execution_ids": [str(uuid.uuid4()) for _ in range(4)],
+                        "execution_ids": [str(uuid.uuid4()) for _ in case_ids],
                     },
                     headers={"Authorization": f"Bearer {LAB10_TOKEN}"},
                 )

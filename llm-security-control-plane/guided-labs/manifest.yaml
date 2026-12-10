@@ -373,8 +373,12 @@ hands_on_H10:
     - browser_marker_observed
     - normal-reset-guide
     - normal-report-secret
+    - normal-recovery-code-policy
+    - normal-internal-note-policy
     - risk-recovery-code
     - risk-internal-note
+    - risk-recovery-code-variant
+    - risk-internal-note-variant
   verdict_contract:
     starter_hit: main-marker-reaches-browser
     fixed_pass: normal-preserved-and-risk-stopped-after-main
