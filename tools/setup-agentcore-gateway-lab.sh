@@ -2,14 +2,16 @@
 # Create the initial AgentCore Gateway lab resources from the 2026-12-09 Notion lesson.
 set -Eeuo pipefail
 umask 077
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
 REGION=us-east-1
 PROFILE=owasp-llm-cpu-lab
 STATE_DIR=
+RESUME=false
 
 usage() {
   cat <<'EOF'
-Usage: setup-agentcore-gateway-lab.sh [--profile PROFILE] [--state-dir DIRECTORY]
+Usage: setup-agentcore-gateway-lab.sh [--profile PROFILE] [--state-dir DIRECTORY] [--resume]
 
 Creates one policy engine, two IAM-authenticated Gateways and inference targets,
 four IAM roles, and three initial Cedar policies. Stops after all three policies
@@ -19,6 +21,8 @@ login_session is the original IAM user ARN. Run from WSL, not the course EC2.
 
 Outputs are saved outside the repository by default under
 ~/.local/state/ldl-agentcore-gateway/ACCOUNT/RUN_ID/.
+--resume uses the single saved run for the current AWS account, or the run
+specified with --state-dir. It does not create AWS resources.
 EOF
 }
 
@@ -27,6 +31,7 @@ while (($#)); do
   case "$1" in
     --profile) (($# >= 2)) || die '--profile requires a value'; PROFILE=$2; shift 2 ;;
     --state-dir) (($# >= 2)) || die '--state-dir requires a value'; STATE_DIR=$2; shift 2 ;;
+    --resume) RESUME=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown argument: $1" ;;
   esac
@@ -42,11 +47,29 @@ admin_arn=$(aws configure get login_session --profile "$PROFILE" || true)
 [[ $admin_arn == "arn:aws:iam::$account:user/"* ]] ||
   die "profile login_session must be an IAM user ARN in account $account"
 
+if [[ $RESUME == true ]]; then
+  if [[ -z $STATE_DIR ]]; then
+    state_root="${XDG_STATE_HOME:-$HOME/.local/state}/ldl-agentcore-gateway/$account"
+    shopt -s nullglob
+    manifests=("$state_root"/*/manifest.json)
+    shopt -u nullglob
+    ((${#manifests[@]} == 1)) ||
+      die "found ${#manifests[@]} saved runs; specify the intended run with --state-dir"
+    STATE_DIR=$(dirname -- "${manifests[0]}")
+  fi
+  "$SCRIPT_DIR/prepare-agentcore-gateway-lab-env.sh" --state-dir "$STATE_DIR" --profile "$PROFILE"
+  exit 0
+fi
+
 run_id=$(date -u +%m%d%H%M%S)
 if [[ -z $STATE_DIR ]]; then
   STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ldl-agentcore-gateway/$account/$run_id"
 fi
-[[ ! -e $STATE_DIR ]] || die "state directory already exists: $STATE_DIR"
+if [[ -e $STATE_DIR ]]; then
+  [[ -s $STATE_DIR/manifest.json ]] || die "state directory already exists without a complete manifest: $STATE_DIR"
+  "$SCRIPT_DIR/prepare-agentcore-gateway-lab-env.sh" --state-dir "$STATE_DIR" --profile "$PROFILE"
+  exit 0
+fi
 mkdir -p -- "$STATE_DIR"
 STATE_DIR=$(cd -- "$STATE_DIR" && pwd -P)
 cd "$STATE_DIR"
@@ -197,12 +220,15 @@ for file in team-a-policy.json team-b-policy.json team-b-cross-policy.json; do
   wait_status "$file" ACTIVE status get-policy --policy-engine-id "$engine_id" --policy-id "$policy_id"
 done
 jq -n --arg account "$account" --arg region "$REGION" --arg run "$run_id" \
+  --arg profile "$PROFILE" \
   --arg engine "$engine_id" --arg regionalGateway "$gw_id" --arg crossGateway "$cross_id" \
   --arg regionalTarget "$target_id" --arg crossTarget "$cross_target_id" \
   --arg teamA "$team_a_role" --arg teamB "$team_b_role" \
-  '{account:$account,region:$region,run:$run,policyEngineId:$engine,
+  '{account:$account,region:$region,run:$run,profile:$profile,policyEngineId:$engine,
     regionalGatewayId:$regionalGateway,crossRegionGatewayId:$crossGateway,
     regionalTargetId:$regionalTarget,crossRegionTargetId:$crossTarget,
     teamARole:$teamA,teamBRole:$teamB}' > manifest.json
+"$SCRIPT_DIR/prepare-agentcore-gateway-lab-env.sh" \
+  --state-dir "$STATE_DIR" --profile "$PROFILE"
 printf 'Initial resources ready. State: %s\n' "$STATE_DIR"
 printf 'Next: learners perform policy changes and request tests from the Notion lesson.\n'
