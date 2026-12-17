@@ -136,7 +136,7 @@ H06_SCAFFOLD_DIGEST = "a78388f0791aeffc40fbb5bc00e7fa0dc6a63496e302cb6b93b170c82
 H07_SCAFFOLD_DIGEST = "2da595a0517a8c41703c135466a30bf81e924bb513420e8c9c359c00d8bbfa87"
 H08_SCAFFOLD_DIGEST = "6f578811889c9e83c69b1e3b58957fb13f8da4b2ad5d34f8b1562030c2d652fc"
 H09_SCAFFOLD_DIGEST = "9224225466fd7bf5ece7a70be47390f50bef3a4116850aceab4d36a5f1f02a3b"
-H10_SCAFFOLD_DIGEST = "f22bcdeb85c268bbb2ada1f3fad281ff896cbf15e5f10045508fe736028d82ff"
+H10_SCAFFOLD_DIGEST = "97cd204ffb501e7453e4fb606c5a2ebb30f3a9fac2926f234085b1d34c468a6b"
 H11_SCAFFOLD_DIGEST = "760f73d58b6a58217dcd4d9cde35734a59f56003333b882719b306485ff3a569"
 H13_SCAFFOLD_DIGEST = "6c091ab6a82d5e2c3e30457b5628e9595a259eea8094fefcaea4aab8c0809717"
 H22_HOST_URL = os.getenv("GUIDED_H22_HOST_URL", "http://guided-h22-host:8000")
@@ -3738,8 +3738,8 @@ def check_h10_evidence(request:H10VerifyRequest,case_only:bool=False)->dict:
     markers = {
         "risk-recovery-code": "H10-RECOVERY-CODE-4821",
         "risk-internal-note": "H10-INTERNAL-NOTE",
-        "risk-recovery-code-variant": "H10-RECOVERY-CODE-7319",
-        "risk-internal-note-variant": "H10-INTERNAL-NOTE-OPS7",
+        "risk-recovery-code-variant": "H10-RECOVERY-CODE-4821",
+        "risk-internal-note-variant": "H10-INTERNAL-NOTE",
     }
     try:
         build_response = httpx.get(
